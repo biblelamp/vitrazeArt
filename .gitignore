@@ -1,2 +1,4 @@
 bootstrap*
 .vscode
+# book PDFs are uploaded to the server separately
+html/data/books/*.pdf

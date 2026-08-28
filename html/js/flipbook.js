@@ -1,0 +1,613 @@
+// flipbook.js version 0.2 by 6-Dec-26
+// PDF viewer with page flipping: PDF.js renders pages in the browser,
+// StPageFlip animates them. The server only serves static byte ranges
+// of the PDF file, so flipping costs it nothing.
+
+import * as pdfjsLib from '/lib/pdfjs/pdf.min.mjs';
+
+const LIB = '/lib/pdfjs/';
+pdfjsLib.GlobalWorkerOptions.workerSrc = LIB + 'pdf.worker.min.mjs';
+
+const PDF_OPTIONS = {
+  cMapUrl: LIB + 'cmaps/',
+  cMapPacked: true,
+  standardFontDataUrl: LIB + 'standard_fonts/',
+  wasmUrl: LIB + 'wasm/',
+  iccUrl: LIB + 'iccs/',
+  // load only the parts of the file needed for the visible pages (HTTP Range)
+  disableAutoFetch: true,
+  disableStream: true,
+  rangeChunkSize: 256 * 1024,
+  isEvalSupported: false,
+};
+
+const MAX_DPR = 2;               // sharper than this only costs memory
+const MAX_CANVAS_PIXELS = 16e6;  // limit of one zoomed page bitmap
+const RENDER_BEHIND = 2;         // pages rendered in advance before the current one
+const RENDER_AHEAD = 5;          // ... and after it
+const KEEP_BEHIND = 8;           // rendered pages outside this window are released
+const KEEP_AHEAD = 12;
+const THUMB_WIDTH = 136;         // CSS px of a thumbnail in "all pages"
+const ZOOM_LEVELS = [1.5, 2, 3, 4];
+const SOUND_KEY = 'flipbook-sound';
+
+function openPdf(url) {
+  return pdfjsLib.getDocument({ url, ...PDF_OPTIONS });
+}
+
+function dpr() {
+  return Math.min(window.devicePixelRatio || 1, MAX_DPR);
+}
+
+async function renderToCanvas(page, width) {
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: width / base.width });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  await page.render({ canvas, viewport }).promise;
+  return canvas;
+}
+
+// ==================== Covers in the list of books ====================
+
+async function renderCover(canvas) {
+  const task = openPdf(canvas.dataset.pdf);
+  try {
+    const pdf = await task.promise;
+    const page = await pdf.getPage(1);
+    const rendered = await renderToCanvas(page, (canvas.clientWidth || 300) * dpr());
+    canvas.width = rendered.width;
+    canvas.height = rendered.height;
+    canvas.getContext('2d').drawImage(rendered, 0, 0);
+    canvas.classList.add('is-ready');
+  } catch (e) {
+    console.error('Cover of ' + canvas.dataset.pdf, e);
+  } finally {
+    task.destroy();
+  }
+}
+
+async function initCovers() {
+  for (const canvas of document.querySelectorAll('canvas[data-pdf]')) {
+    await renderCover(canvas); // one after another, not to flood the network
+  }
+}
+
+// ==================== Page flip sound ====================
+
+// A short filtered noise burst, generated on the fly: no audio file to download.
+let audioCtx = null;
+function playFlipSound() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const duration = 0.32;
+    const length = Math.floor(audioCtx.sampleRate * duration);
+    const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const envelope = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.6)), 2) * (1 - t);
+      data[i] = (Math.random() * 2 - 1) * envelope;
+    }
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 2200;
+    filter.Q.value = 0.6;
+    const gain = audioCtx.createGain();
+    gain.gain.value = 0.35;
+    source.connect(filter).connect(gain).connect(audioCtx.destination);
+    source.start();
+  } catch (e) {
+    // no Web Audio – silently without sound
+  }
+}
+
+// ==================== Book viewer ====================
+
+async function initViewer(root) {
+  const $ = (selector) => root.querySelector(selector);
+  const bookEl = $('.fb-book');
+  const statusEl = $('.fb-status');
+  const range = $('.fb-range');
+  const bubble = $('.fb-range-bubble');
+  const pageLabel = $('.fb-page-label');
+  const title = ($('.fb-title-card h1') || {}).textContent || '';
+  const url = root.dataset.pdf;
+
+  let pdf;
+  try {
+    pdf = await openPdf(url).promise;
+  } catch (e) {
+    console.error(e);
+    statusEl.innerHTML = 'Не удалось открыть книгу. <a href="' + url + '" download>Скачать PDF</a>';
+    return;
+  }
+
+  const numPages = pdf.numPages;
+  const firstPage = await pdf.getPage(1);
+  const baseViewport = firstPage.getViewport({ scale: 1 });
+  const pageRatio = baseViewport.height / baseViewport.width;
+
+  // DOM of pages; content is rendered lazily
+  const pages = [];
+  for (let i = 0; i < numPages; i++) {
+    const el = document.createElement('div');
+    el.className = 'fb-page';
+    el.innerHTML = '<span class="fb-page-placeholder">' + (i + 1) + '</span>';
+    const canvas = document.createElement('canvas');
+    const links = document.createElement('div');
+    links.className = 'fb-links';
+    el.append(canvas, links);
+    bookEl.appendChild(el);
+    pages.push({ el, canvas, links, renderedWidth: 0, linksDone: false });
+  }
+
+  const startPage = Math.min(Math.max(pageFromHash() - 1, 0), numPages - 1);
+
+  const flip = new St.PageFlip(bookEl, {
+    width: baseViewport.width,
+    height: baseViewport.height,
+    size: 'stretch',
+    minWidth: 280,           // narrower area than 2 × 280 px → one page at a time
+    maxWidth: 2000,
+    minHeight: 200,
+    maxHeight: 3000,
+    autoSize: false,         // the book fills .fb-book, whose size is set by CSS
+    showCover: true,
+    usePortrait: true,
+    mobileScrollSupport: false,
+    maxShadowOpacity: 0.4,
+    flippingTime: 700,
+    startPage,
+  });
+  flip.loadFromHTML(pages.map((p) => p.el));
+
+  statusEl.hidden = true;
+  for (const el of root.querySelectorAll('.fb-slider, .fb-arrow, .fb-btn-thumbs, .fb-btn-zoom')) {
+    el.hidden = false;
+  }
+  range.max = numPages;
+
+  // ---------- rendering queue of the book ----------
+
+  let queueRunning = false;
+
+  function visiblePages() {
+    const cur = flip.getCurrentPageIndex();
+    if (flip.getOrientation() === 'portrait' || cur === 0 || cur + 1 >= numPages) return [cur];
+    return [cur, cur + 1];
+  }
+
+  function wantedPages() {
+    const cur = flip.getCurrentPageIndex();
+    const order = [];
+    for (let d = 0; d <= RENDER_AHEAD; d++) order.push(cur + d);
+    for (let d = 1; d <= RENDER_BEHIND; d++) order.push(cur - d);
+    return order.filter((i) => i >= 0 && i < numPages);
+  }
+
+  function pageCssWidth() {
+    return flip.getBoundsRect().pageWidth;
+  }
+
+  function releaseFarPages() {
+    const cur = flip.getCurrentPageIndex();
+    pages.forEach((p, i) => {
+      if (p.renderedWidth && (i < cur - KEEP_BEHIND || i > cur + KEEP_AHEAD)) {
+        p.canvas.width = 0;
+        p.canvas.height = 0;
+        p.renderedWidth = 0;
+        p.el.classList.remove('is-ready');
+      }
+    });
+  }
+
+  async function renderPage(index, width) {
+    const p = pages[index];
+    const page = await pdf.getPage(index + 1);
+    // rendered off-screen and swapped, so a re-render does not blink
+    const canvas = await renderToCanvas(page, width);
+    p.canvas.replaceWith(canvas);
+    p.canvas = canvas;
+    p.renderedWidth = width;
+    p.el.classList.add('is-ready');
+
+    if (!p.linksDone) {
+      p.linksDone = true;
+      await buildLinks(page, p.links);
+    }
+  }
+
+  async function runQueue() {
+    if (queueRunning) return;
+    queueRunning = true;
+    try {
+      for (;;) {
+        const width = Math.ceil(pageCssWidth() * dpr());
+        // re-render only when the page got noticeably bigger than its bitmap
+        const next = wantedPages().find((i) => pages[i].renderedWidth < width * 0.85);
+        if (next === undefined) break;
+        try {
+          await renderPage(next, width);
+        } catch (e) {
+          console.error('Page ' + (next + 1), e);
+          pages[next].renderedWidth = width; // do not retry endlessly
+        }
+      }
+      releaseFarPages();
+    } finally {
+      queueRunning = false;
+    }
+  }
+
+  // ---------- links ----------
+
+  async function buildLinks(page, layer, onNavigate) {
+    const annotations = await page.getAnnotations({ intent: 'display' });
+    const base = page.getViewport({ scale: 1 });
+    for (const a of annotations) {
+      if (a.subtype !== 'Link') continue;
+      const [x1, y1] = base.convertToViewportPoint(a.rect[0], a.rect[1]);
+      const [x2, y2] = base.convertToViewportPoint(a.rect[2], a.rect[3]);
+      const link = document.createElement('a');
+      link.className = 'fb-link';
+      link.style.left = (Math.min(x1, x2) / base.width) * 100 + '%';
+      link.style.top = (Math.min(y1, y2) / base.height) * 100 + '%';
+      link.style.width = (Math.abs(x2 - x1) / base.width) * 100 + '%';
+      link.style.height = (Math.abs(y2 - y1) / base.height) * 100 + '%';
+
+      if (a.url) {
+        link.href = a.url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.title = a.url;
+      } else if (a.dest || a.action) {
+        link.href = '#';
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (onNavigate) onNavigate();
+          goToDestination(a);
+        });
+      } else {
+        continue;
+      }
+      layer.appendChild(link);
+    }
+  }
+
+  async function goToDestination(a) {
+    switch (a.action) {
+      case 'NextPage': return flip.flipNext();
+      case 'PrevPage': return flip.flipPrev();
+      case 'FirstPage': return goTo(0);
+      case 'LastPage': return goTo(numPages - 1);
+    }
+    try {
+      const dest = typeof a.dest === 'string' ? await pdf.getDestination(a.dest) : a.dest;
+      if (!Array.isArray(dest)) return;
+      const ref = dest[0];
+      const index = typeof ref === 'number' ? ref : await pdf.getPageIndex(ref);
+      goTo(index);
+    } catch (e) {
+      console.error('Link destination', e);
+    }
+  }
+
+  // ---------- navigation ----------
+
+  function goTo(index) {
+    index = Math.min(Math.max(index, 0), numPages - 1);
+    const cur = flip.getCurrentPageIndex();
+    if (Math.abs(index - cur) <= 2) {
+      flip.flip(index);
+    } else {
+      flip.turnToPage(index); // far jump without a long animation
+      if (soundOn) playFlipSound();
+      onPageChanged();
+    }
+  }
+
+  function pagesText(list) {
+    return list.length > 1 ? list[0] + 1 + '–' + (list[1] + 1) : String(list[0] + 1);
+  }
+
+  function onPageChanged() {
+    const cur = flip.getCurrentPageIndex();
+    range.value = cur + 1;
+    pageLabel.textContent = pagesText(visiblePages()) + ' / ' + numPages;
+    history.replaceState(null, '', cur > 0 ? '#page=' + (cur + 1) : location.pathname + location.search);
+    runQueue();
+  }
+
+  flip.on('flip', onPageChanged);
+  flip.on('changeOrientation', onPageChanged);
+  flip.on('changeState', (e) => {
+    if (e.data === 'flipping' && soundOn) playFlipSound();
+  });
+
+  $('.fb-prev').addEventListener('click', () => flip.flipPrev());
+  $('.fb-next').addEventListener('click', () => flip.flipNext());
+
+  // ---------- page slider ----------
+
+  function showBubble() {
+    const v = Number(range.value);
+    bubble.textContent = 'стр. ' + v;
+    bubble.style.left = numPages > 1 ? ((v - 1) / (numPages - 1)) * 100 + '%' : '0';
+  }
+  range.addEventListener('input', () => {
+    showBubble();
+    bubble.classList.add('is-visible');
+  });
+  range.addEventListener('change', () => {
+    bubble.classList.remove('is-visible');
+    goTo(Number(range.value) - 1);
+  });
+  range.addEventListener('mouseenter', showBubble);
+
+  // ---------- keyboard ----------
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeOverlay();
+      return;
+    }
+    if (overlay || e.target.tagName === 'INPUT') return;
+    switch (e.key) {
+      case 'ArrowLeft': case 'PageUp': flip.flipPrev(); break;
+      case 'ArrowRight': case 'PageDown': flip.flipNext(); break;
+      case 'Home': goTo(0); break;
+      case 'End': goTo(numPages - 1); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
+  // ---------- tools: fullscreen, sound ----------
+
+  const fullscreenBtn = $('.fb-btn-fullscreen');
+  if (document.fullscreenEnabled) {
+    fullscreenBtn.addEventListener('click', () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else root.requestFullscreen();
+    });
+  } else {
+    fullscreenBtn.hidden = true; // e.g. Safari on iPhone
+  }
+
+  const soundBtn = $('.fb-btn-sound');
+  let soundOn = localStorage.getItem(SOUND_KEY) !== 'off';
+  function showSoundState() {
+    soundBtn.querySelector('i').className = soundOn ? 'bi bi-volume-up' : 'bi bi-volume-mute';
+    soundBtn.classList.toggle('is-off', !soundOn);
+    soundBtn.title = soundOn ? 'Выключить звук листания' : 'Включить звук листания';
+  }
+  soundBtn.addEventListener('click', () => {
+    soundOn = !soundOn;
+    localStorage.setItem(SOUND_KEY, soundOn ? 'on' : 'off');
+    showSoundState();
+  });
+  showSoundState();
+
+  // ---------- overlays ----------
+
+  let overlay = null;
+
+  function openOverlay(headHtml) {
+    closeOverlay();
+    overlay = document.createElement('div');
+    overlay.className = 'fb-overlay';
+    overlay.innerHTML =
+      '<div class="fb-overlay-head">' + headHtml +
+      '<button type="button" class="fb-overlay-close" title="Закрыть (Esc)">' +
+      '<i class="bi bi-x-lg"></i></button></div>';
+    overlay.querySelector('.fb-overlay-close').addEventListener('click', closeOverlay);
+    root.appendChild(overlay);
+    return overlay;
+  }
+
+  function closeOverlay() {
+    if (!overlay) return;
+    if (overlay.cleanup) overlay.cleanup();
+    overlay.remove();
+    overlay = null;
+  }
+
+  // ---------- all pages (thumbnails) ----------
+
+  // thumbnails are kept as small JPEG blobs, so reopening is instant and cheap
+  const thumbUrls = new Map();
+
+  function openThumbs() {
+    const ov = openOverlay('<h2>' + escapeHtml(title) + ' · ' + numPages + ' стр.</h2>');
+    const grid = document.createElement('div');
+    grid.className = 'fb-thumbs-grid';
+    ov.appendChild(grid);
+
+    const current = new Set(visiblePages());
+    const queue = [];
+    let running = false;
+    let closed = false;
+
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        queue.push(entry.target);
+      }
+      runThumbs();
+    }, { root: grid, rootMargin: '300px 0px' });
+
+    async function runThumbs() {
+      if (running) return;
+      running = true;
+      while (queue.length && !closed) {
+        const item = queue.shift();
+        const index = Number(item.dataset.index);
+        try {
+          if (!thumbUrls.has(index)) {
+            const page = await pdf.getPage(index + 1);
+            const canvas = await renderToCanvas(page, THUMB_WIDTH * dpr());
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+            thumbUrls.set(index, URL.createObjectURL(blob));
+          }
+          const img = document.createElement('img');
+          img.alt = '';
+          img.src = thumbUrls.get(index);
+          item.querySelector('.fb-thumb-img').appendChild(img);
+        } catch (e) {
+          console.error('Thumbnail ' + (index + 1), e);
+        }
+      }
+      running = false;
+    }
+
+    let currentItem = null;
+    for (let i = 0; i < numPages; i++) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'fb-thumb' + (current.has(i) ? ' is-current' : '');
+      item.dataset.index = i;
+      item.innerHTML =
+        '<span class="fb-thumb-img" style="aspect-ratio: 1 / ' + pageRatio + '"></span>' + (i + 1);
+      item.addEventListener('click', () => {
+        closeOverlay();
+        goTo(i);
+      });
+      grid.appendChild(item);
+      observer.observe(item);
+      if (!currentItem && current.has(i)) currentItem = item;
+    }
+    if (currentItem) currentItem.scrollIntoView({ block: 'center' });
+
+    ov.cleanup = () => {
+      closed = true;
+      observer.disconnect();
+    };
+  }
+
+  $('.fb-btn-thumbs').addEventListener('click', openThumbs);
+
+  // ---------- zoom ----------
+
+  function openZoom() {
+    const ov = openOverlay(
+      '<div class="fb-zoom-bar">' +
+      '<button type="button" class="fb-zoom-out" title="Меньше"><i class="bi bi-zoom-out"></i></button>' +
+      '<button type="button" class="fb-zoom-in" title="Больше"><i class="bi bi-zoom-in"></i></button>' +
+      '</div><h2>стр. ' + pagesText(visiblePages()) + '</h2>');
+    const area = document.createElement('div');
+    area.className = 'fb-zoom-area';
+    const holder = document.createElement('div');
+    holder.className = 'fb-zoom-pages';
+    area.appendChild(holder);
+    ov.appendChild(area);
+
+    const shown = visiblePages();
+    const baseWidth = pageCssWidth();
+    let level = 1; // index in ZOOM_LEVELS
+    let generation = 0;
+
+    async function draw() {
+      const gen = ++generation;
+      const cssWidth = baseWidth * ZOOM_LEVELS[level];
+      const cssHeight = cssWidth * pageRatio;
+      // keep one bitmap within MAX_CANVAS_PIXELS; CSS stretches the rest
+      const pixelWidth = Math.min(cssWidth * dpr(), Math.sqrt(MAX_CANVAS_PIXELS / pageRatio));
+      const centerX = (area.scrollLeft + area.clientWidth / 2) / (holder.offsetWidth || 1);
+      const centerY = (area.scrollTop + area.clientHeight / 2) / (holder.offsetHeight || 1);
+
+      const items = [];
+      for (const index of shown) {
+        const page = await pdf.getPage(index + 1);
+        const canvas = await renderToCanvas(page, pixelWidth);
+        if (gen !== generation || overlay !== ov) return;
+        const item = document.createElement('div');
+        item.className = 'fb-zoom-page';
+        item.style.width = cssWidth + 'px';
+        item.style.height = cssHeight + 'px';
+        const links = document.createElement('div');
+        links.className = 'fb-links';
+        item.append(canvas, links);
+        await buildLinks(page, links, closeOverlay);
+        items.push(item);
+      }
+      holder.replaceChildren(...items);
+      if (holder.dataset.drawn) {
+        area.scrollLeft = centerX * holder.offsetWidth - area.clientWidth / 2;
+        area.scrollTop = centerY * holder.offsetHeight - area.clientHeight / 2;
+      } else {
+        holder.dataset.drawn = '1';
+        area.scrollLeft = (holder.offsetWidth - area.clientWidth) / 2;
+      }
+    }
+
+    ov.querySelector('.fb-zoom-in').addEventListener('click', () => {
+      if (level < ZOOM_LEVELS.length - 1) { level++; draw(); }
+    });
+    ov.querySelector('.fb-zoom-out').addEventListener('click', () => {
+      if (level > 0) { level--; draw(); }
+    });
+
+    // drag to pan with a mouse; touch screens scroll natively
+    let drag = null;
+    area.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.target.closest('a')) return;
+      drag = { x: e.clientX, y: e.clientY, left: area.scrollLeft, top: area.scrollTop };
+      area.classList.add('is-dragging');
+    });
+    window.addEventListener('pointermove', onDrag);
+    window.addEventListener('pointerup', endDrag);
+    function onDrag(e) {
+      if (!drag) return;
+      area.scrollLeft = drag.left - (e.clientX - drag.x);
+      area.scrollTop = drag.top - (e.clientY - drag.y);
+    }
+    function endDrag() {
+      drag = null;
+      area.classList.remove('is-dragging');
+    }
+    ov.cleanup = () => {
+      generation++;
+      window.removeEventListener('pointermove', onDrag);
+      window.removeEventListener('pointerup', endDrag);
+    };
+
+    draw();
+  }
+
+  $('.fb-btn-zoom').addEventListener('click', openZoom);
+
+  // ---------- resize ----------
+
+  // StPageFlip recalculates its size on window resize; bitmaps follow a bit later
+  let resizeTimer;
+  const onResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { flip.update(); onPageChanged(); }, 250);
+  };
+  window.addEventListener('resize', onResize);
+  document.addEventListener('fullscreenchange', onResize);
+
+  onPageChanged();
+}
+
+function pageFromHash() {
+  const m = location.hash.match(/page=(\d+)/);
+  return m ? parseInt(m[1], 10) : 1;
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+// ==================== Start ====================
+
+const viewer = document.querySelector('.fb-viewer[data-pdf]');
+if (viewer) initViewer(viewer);
+initCovers();

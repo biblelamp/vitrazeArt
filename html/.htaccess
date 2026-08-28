@@ -1,3 +1,7 @@
+# ES modules and WebAssembly of PDF.js (lib/pdfjs)
+AddType text/javascript .mjs
+AddType application/wasm .wasm
+
 RewriteEngine On
 # redirect from www. to
 RewriteCond %{HTTP_HOST} ^www\.vitrazeart\.cz [NC]
@@ -14,4 +18,5 @@ RewriteRule ^events(/.*)?$ events.php [L]
 RewriteRule ^reports(/.*)?$ reports.php [L]
 RewriteRule ^authors(/.*)?$ authors.php [L]
 RewriteRule ^gallery(/.*)?$ gallery.php [L]
+RewriteRule ^books(/.*)?$ books.php [L]
 RewriteRule ^@.*$ authors.php [L]

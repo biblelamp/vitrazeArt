@@ -1,0 +1,174 @@
+<?php
+// books.php version 0.1 by 6-Dec-26
+// /books          – list of books
+// /books/<slug>   – book viewer with page flipping (js/flipbook.js)
+//
+// data/books.txt     – blocks: date, title, description, slug
+// data/books/<slug>.pdf  – the book itself
+// images/books/<slug>.jpg – cover (optional; without it the first page of the PDF is drawn)
+
+require_once __DIR__ . '/functions.php';
+
+// books whose PDF has not been uploaded yet are not shown
+$books = array_filter(readBlocks('data/books.txt'), function ($item) {
+    return !empty($item[3]) && file_exists(__DIR__ . "/data/books/{$item[3]}.pdf");
+});
+
+// parse URL: /books/almanah-2025
+$uri = trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
+$parts = explode('/', $uri);
+$slug = strtolower($parts[1] ?? '');
+
+$book = null;
+if ($slug !== '') {
+    foreach ($books as $item) {
+        if (($item[3] ?? '') === $slug) {
+            $book = $item;
+            break;
+        }
+    }
+}
+
+$book_pdf = $book ? "/data/books/{$slug}.pdf" : null;
+$not_found = $slug !== '' && !$book;
+if ($not_found) {
+    http_response_code(404);
+}
+
+function bookCover(string $slug): ?string {
+    $cover = "/images/books/{$slug}.jpg";
+    return file_exists(__DIR__ . $cover) ? $cover : null;
+}
+
+// title & description
+$title = 'Книги – Пражские витражи';
+$description = 'Альманахи и книги сообщества Пражские витражи для чтения онлайн.';
+$og_image = '/images/logo.jpg';
+$og_url = 'https://vitrazeart.cz/books/';
+if ($book) {
+    $title = htmlspecialchars($book[1] ?? '') . ' – ' . $title;
+    $description = htmlspecialchars($book[2] ?? '');
+    $og_image = bookCover($slug) ?? $og_image;
+    $og_url .= $slug;
+}
+?>
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="<?= $description ?>">
+  <title><?= $title ?></title>
+  <!-- Open Graph meta tags -->
+  <meta property="og:title" content="<?= $title ?>">
+  <meta property="og:description" content="<?= $description ?>">
+  <meta property="og:image" content="<?= htmlspecialchars($og_image) ?>">
+  <meta property="og:url" content="<?= htmlspecialchars($og_url) ?>">
+  <meta property="og:type" content="<?= $book ? 'book' : 'website' ?>">
+  <link href="/css/bootstrap.min.css" rel="stylesheet">
+  <link href="/css/style.css" rel="stylesheet">
+  <link href="/css/flipbook.css" rel="stylesheet">
+  <link rel="stylesheet" href="/css/bootstrap-icons.min.css">
+  <link rel="icon" href="/images/favicon.ico" type="image/x-icon">
+</head>
+<?php if ($book): ?>
+<body class="fb-body">
+
+  <!-- Viewer: the whole screen, without the site header and footer -->
+  <section class="fb-viewer" data-pdf="<?= htmlspecialchars($book_pdf) ?>">
+    <div class="fb-title-card">
+      <h1><?= htmlspecialchars($book[1] ?? '') ?></h1>
+    </div>
+
+    <div class="fb-tools">
+      <button type="button" class="fb-btn-thumbs" title="Все страницы" hidden><i class="bi bi-grid"></i></button>
+      <button type="button" class="fb-btn-zoom" title="Увеличить" hidden><i class="bi bi-zoom-in"></i></button>
+      <button type="button" class="fb-btn-fullscreen" title="Полный экран"><i class="bi bi-fullscreen"></i></button>
+      <button type="button" class="fb-btn-sound" title="Звук листания"><i class="bi bi-volume-up"></i></button>
+      <a href="<?= htmlspecialchars($book_pdf) ?>" download title="Скачать PDF"><i class="bi bi-download"></i></a>
+    </div>
+
+    <div class="fb-stage">
+      <div class="fb-book"></div>
+      <div class="fb-status">Загрузка…</div>
+    </div>
+
+    <button type="button" class="fb-arrow fb-prev" title="Назад (←)" hidden><i class="bi bi-reply"></i></button>
+    <button type="button" class="fb-arrow fb-next" title="Вперёд (→)" hidden><i class="bi bi-forward"></i></button>
+
+    <div class="fb-bottom">
+      <div class="fb-brand">
+        <a href="/" title="На главную страницу сайта">
+          <img src="/images/logo.jpg" alt="Пражские витражи">
+          <span class="fb-brand-name">пражские<br>витражи</span>
+        </a>
+        <a href="/books/" class="fb-brand-books" title="Все книги">все книги</a>
+      </div>
+      <div class="fb-slider" hidden>
+        <div class="fb-range-wrap">
+          <input type="range" class="fb-range" min="1" value="1" aria-label="Страница">
+          <span class="fb-range-bubble"></span>
+        </div>
+        <span class="fb-page-label"></span>
+      </div>
+    </div>
+  </section>
+
+  <script src="/lib/page-flip/page-flip.browser.js"></script>
+  <script type="module" src="/js/flipbook.js"></script>
+</body>
+<?php else: ?>
+<body class="bg-light">
+
+  <?php include 'header.html'; ?>
+
+  <main class="container-fluid px-4 px-lg-5 my-4 my-lg-5">
+
+<?php if ($not_found): ?>
+    <div class="card border-0 shadow-sm mb-5">
+      <div class="card-body p-4 p-lg-5">
+        <h1 class="h3 fw-bold mb-2">ошибочка 404</h1>
+        <p class="lead text-muted mb-0">что вы тут ищете? нету такой книги…</p>
+      </div>
+    </div>
+<?php endif; ?>
+
+<?php if (!empty($books)): ?>
+    <h2 class="h3 mb-4 pb-2 border-bottom">книги</h2>
+
+    <div class="row row-cols-2 row-cols-md-3 row-cols-lg-4 row-cols-xl-5 g-4">
+      <?php foreach ($books as $item):
+          $date        = $item[0] ?? '';
+          $item_title  = $item[1] ?? 'Без названия';
+          $item_desc   = $item[2] ?? '';
+          $item_slug   = $item[3] ?? '';
+          $cover       = bookCover($item_slug);
+      ?>
+        <div class="col">
+          <a href="/books/<?= htmlspecialchars(urlencode($item_slug)) ?>" class="card h-100 border-0 shadow-sm text-decoration-none text-body book-card">
+            <?php if ($cover): ?>
+              <img src="<?= htmlspecialchars($cover) ?>" class="book-cover" alt="<?= htmlspecialchars($item_title) ?>" loading="lazy">
+            <?php else: ?>
+              <canvas class="book-cover" data-pdf="/data/books/<?= htmlspecialchars($item_slug) ?>.pdf"></canvas>
+            <?php endif; ?>
+            <div class="card-body p-3">
+              <small class="text-muted"><?= formatDateRu($date) ?></small>
+              <h5 class="h6 mt-1 mb-1"><?= htmlspecialchars($item_title) ?></h5>
+              <p class="mb-0 text-muted small"><?= htmlspecialchars($item_desc) ?></p>
+            </div>
+          </a>
+        </div>
+      <?php endforeach; ?>
+    </div>
+<?php endif; ?>
+
+  </main>
+
+  <?php include 'footer.html'; ?>
+  <?php include 'cookie-modal.html'; ?>
+
+  <script src="/js/bootstrap.bundle.min.js"></script>
+  <script type="module" src="/js/flipbook.js"></script>
+</body>
+<?php endif; ?>
+</html>
