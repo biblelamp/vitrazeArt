@@ -135,7 +135,10 @@ async function initViewer(root) {
   const pages = [];
   for (let i = 0; i < numPages; i++) {
     const el = document.createElement('div');
-    el.className = 'fb-page';
+    // with the cover alone on the right, odd pages are on the left of a spread;
+    // the side decides where the spine shadow is drawn
+    const single = i === 0 || (i === numPages - 1 && i % 2 === 1);
+    el.className = 'fb-page' + (single ? '' : i % 2 === 1 ? ' fb-left' : ' fb-right');
     el.innerHTML = '<span class="fb-page-placeholder">' + (i + 1) + '</span>';
     const canvas = document.createElement('canvas');
     const links = document.createElement('div');
@@ -159,11 +162,19 @@ async function initViewer(root) {
     showCover: true,
     usePortrait: true,
     mobileScrollSupport: false,
-    maxShadowOpacity: 0.4,
-    flippingTime: 700,
+    maxShadowOpacity: 0.7,
+    flippingTime: 800,
     startPage,
   });
   flip.loadFromHTML(pages.map((p) => p.el));
+
+  // showCover makes the cover and a lone last page "hard" (rotating like
+  // cardboard, no folding corners); paper-like soft pages for the whole book
+  for (let i = 0; i < numPages; i++) flip.getPage(i).setDensity('soft');
+
+  const stageEl = $('.fb-stage');
+  const prevBtn = $('.fb-prev');
+  const nextBtn = $('.fb-next');
 
   statusEl.hidden = true;
   for (const el of root.querySelectorAll('.fb-slider, .fb-arrow, .fb-btn-thumbs, .fb-btn-zoom')) {
@@ -319,17 +330,65 @@ async function initViewer(root) {
     range.value = cur + 1;
     pageLabel.textContent = pagesText(visiblePages()) + ' / ' + numPages;
     history.replaceState(null, '', cur > 0 ? '#page=' + (cur + 1) : location.pathname + location.search);
+    layout(cur);
     runQueue();
+  }
+
+  // A lone page (the cover, or the last page) is moved to the middle of the
+  // stage, and the arrows sit at the bottom corners of what is visible.
+  function layout(index) {
+    const rect = flip.getBoundsRect();
+    const pw = rect.pageWidth;
+    const landscape = flip.getOrientation() !== 'portrait';
+    let shift = 0;
+    let left = rect.left;
+    let width = 2 * pw;
+    if (!landscape) {
+      left = rect.left + pw;   // in portrait the page is the right half of the bounds
+      width = pw;
+    } else if (index === 0) {
+      shift = -pw / 2;
+      left = rect.left + pw + shift;
+      width = pw;
+    } else if (index + 1 >= numPages) {
+      shift = pw / 2;
+      left = rect.left + shift;
+      width = pw;
+    }
+    bookEl.style.transform = shift ? 'translateX(' + shift + 'px)' : '';
+    root.classList.toggle('fb-portrait', !landscape);
+
+    const ox = stageEl.offsetLeft + bookEl.offsetLeft;
+    const oy = stageEl.offsetTop + bookEl.offsetTop;
+    const gap = 12;
+    const top = oy + rect.top + rect.height - prevBtn.offsetHeight;
+    prevBtn.style.left = Math.max(4, ox + left - prevBtn.offsetWidth - gap) + 'px';
+    nextBtn.style.left =
+      Math.min(root.clientWidth - nextBtn.offsetWidth - 4, ox + left + width + gap) + 'px';
+    prevBtn.style.top = nextBtn.style.top = top + 'px';
+    prevBtn.classList.toggle('is-disabled', index === 0);
+    nextBtn.classList.toggle('is-disabled', index + (landscape && index > 0 ? 2 : 1) >= numPages);
   }
 
   flip.on('flip', onPageChanged);
   flip.on('changeOrientation', onPageChanged);
   flip.on('changeState', (e) => {
-    if (e.data === 'flipping' && soundOn) playFlipSound();
+    if (e.data === 'flipping') {
+      if (soundOn) playFlipSound();
+      // leaving a lone page: start moving to the spread together with the flip
+      const cur = flip.getCurrentPageIndex();
+      if (flip.getOrientation() !== 'portrait') {
+        if (cur === 0) layout(1);
+        else if (cur + 1 >= numPages) layout(cur - 2);
+      }
+    } else if (e.data === 'read') {
+      // a cancelled flip leaves the page where it was
+      requestAnimationFrame(() => layout(flip.getCurrentPageIndex()));
+    }
   });
 
-  $('.fb-prev').addEventListener('click', () => flip.flipPrev());
-  $('.fb-next').addEventListener('click', () => flip.flipNext());
+  prevBtn.addEventListener('click', () => flip.flipPrev());
+  nextBtn.addEventListener('click', () => flip.flipNext());
 
   // ---------- page slider ----------
 
@@ -593,6 +652,8 @@ async function initViewer(root) {
   document.addEventListener('fullscreenchange', onResize);
 
   onPageChanged();
+  // animate the book position only after it has been placed once
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('fb-animated')));
 }
 
 function pageFromHash() {

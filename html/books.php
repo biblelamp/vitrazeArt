@@ -93,13 +93,17 @@ if ($book) {
       <div class="fb-status">Загрузка…</div>
     </div>
 
-    <button type="button" class="fb-arrow fb-prev" title="Назад (←)" hidden><i class="bi bi-reply"></i></button>
-    <button type="button" class="fb-arrow fb-next" title="Вперёд (→)" hidden><i class="bi bi-forward"></i></button>
+    <button type="button" class="fb-arrow fb-prev" title="Назад (←)" hidden>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M11 9 4.5 15.5 11 22M4.5 15.5H19c4.7 0 8 3 8 7.5"/></svg>
+    </button>
+    <button type="button" class="fb-arrow fb-next" title="Вперёд (→)" hidden>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M11 9 4.5 15.5 11 22M4.5 15.5H19c4.7 0 8 3 8 7.5"/></svg>
+    </button>
 
     <div class="fb-bottom">
       <div class="fb-brand">
         <a href="/" title="На главную страницу сайта">
-          <img src="/images/logo.jpg" alt="Пражские витражи">
+          <img src="/images/logo.png" alt="Пражские витражи">
           <span class="fb-brand-name">пражские<br>витражи</span>
         </a>
         <a href="/books/" class="fb-brand-books" title="Все книги">все книги</a>
