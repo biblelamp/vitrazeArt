@@ -1,9 +1,11 @@
 <?php
-// books.php version 0.1 by 6-Dec-26
+// books.php version 0.2 by 6-Sep-26
 // /books          – list of books
 // /books/<slug>   – book viewer with page flipping (js/flipbook.js)
 //
-// data/books.txt     – blocks: date, title, description, slug
+// data/books.txt     – blocks: date, title, description, slug, and an optional
+//                      line of options separated by spaces:
+//                        no-download – the viewer shows no "download PDF" button
 // data/books/<slug>.pdf  – the book itself
 // images/books/<slug>.jpg – cover (optional; without it the first page of the PDF is drawn)
 
@@ -30,6 +32,8 @@ if ($slug !== '') {
 }
 
 $book_pdf = $book ? "/data/books/{$slug}.pdf" : null;
+$book_options = $book ? preg_split('/\s+/', $book[4] ?? '', -1, PREG_SPLIT_NO_EMPTY) : [];
+$can_download = !in_array('no-download', $book_options, true);
 $not_found = $slug !== '' && !$book;
 if ($not_found) {
     http_response_code(404);
@@ -85,7 +89,9 @@ if ($book) {
       <button type="button" class="fb-btn-zoom" title="Увеличить" hidden><i class="bi bi-zoom-in"></i></button>
       <button type="button" class="fb-btn-fullscreen" title="Полный экран"><i class="bi bi-fullscreen"></i></button>
       <button type="button" class="fb-btn-sound" title="Звук листания"><i class="bi bi-volume-up"></i></button>
+<?php if ($can_download): ?>
       <a href="<?= htmlspecialchars($book_pdf) ?>" download title="Скачать PDF"><i class="bi bi-download"></i></a>
+<?php endif; ?>
     </div>
 
     <div class="fb-stage">

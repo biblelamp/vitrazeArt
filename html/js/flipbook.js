@@ -76,30 +76,58 @@ async function initCovers() {
 
 // ==================== Page flip sound ====================
 
-// A short filtered noise burst, generated on the fly: no audio file to download.
+// Paper rustle generated on the fly (no audio file to download): grainy pink
+// noise whose band follows the moving sheet, and a soft flap when it lands.
+const SOUND_DURATION = 0.42;     // s, a bit shorter than flippingTime
 let audioCtx = null;
+let rustleBuffer = null;
+
+function makeRustleBuffer(ctx) {
+  const length = Math.floor(ctx.sampleRate * SOUND_DURATION);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let pink = 0;
+  let grain = 1;
+  const grainStep = Math.floor(ctx.sampleRate / 90);   // ~90 grains per second
+  for (let i = 0; i < length; i++) {
+    const t = i / length;
+    pink = 0.92 * pink + 0.08 * (Math.random() * 2 - 1); // soften the hiss
+    if (i % grainStep === 0) grain = 0.35 + 0.65 * Math.random();
+    // fast rise, long fade, like a sheet sliding over the next one
+    const envelope = Math.min(1, t / 0.12) * Math.pow(1 - t, 1.6);
+    data[i] = pink * 6 * grain * envelope;
+  }
+  // the flap: a short low thump near the end
+  const flapStart = Math.floor(length * 0.78);
+  for (let i = flapStart; i < length; i++) {
+    const k = (i - flapStart) / (length - flapStart);
+    data[i] += (Math.random() * 2 - 1) * 0.5 * Math.exp(-k * 9) * (k < 0.02 ? k / 0.02 : 1);
+  }
+  return buffer;
+}
+
 function playFlipSound() {
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const duration = 0.32;
-    const length = Math.floor(audioCtx.sampleRate * duration);
-    const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) {
-      const t = i / length;
-      const envelope = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.6)), 2) * (1 - t);
-      data[i] = (Math.random() * 2 - 1) * envelope;
-    }
+    if (!rustleBuffer) rustleBuffer = makeRustleBuffer(audioCtx);
+    const now = audioCtx.currentTime;
+
     const source = audioCtx.createBufferSource();
-    source.buffer = buffer;
-    const filter = audioCtx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 2200;
-    filter.Q.value = 0.6;
+    source.buffer = rustleBuffer;
+    source.playbackRate.value = 0.92 + Math.random() * 0.16; // no two flips alike
+
+    const band = audioCtx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = 0.7;
+    band.frequency.setValueAtTime(900, now);
+    band.frequency.exponentialRampToValueAtTime(3200, now + SOUND_DURATION * 0.35);
+    band.frequency.exponentialRampToValueAtTime(1400, now + SOUND_DURATION);
+
     const gain = audioCtx.createGain();
-    gain.gain.value = 0.35;
-    source.connect(filter).connect(gain).connect(audioCtx.destination);
-    source.start();
+    gain.gain.value = 0.5;
+
+    source.connect(band).connect(gain).connect(audioCtx.destination);
+    source.start(now);
   } catch (e) {
     // no Web Audio – silently without sound
   }
@@ -122,7 +150,10 @@ async function initViewer(root) {
     pdf = await openPdf(url).promise;
   } catch (e) {
     console.error(e);
-    statusEl.innerHTML = 'Не удалось открыть книгу. <a href="' + url + '" download>Скачать PDF</a>';
+    // offer the file only where the page offers downloading at all
+    const canDownload = !!root.querySelector('.fb-tools a[download]');
+    statusEl.innerHTML = 'Не удалось открыть книгу.' +
+      (canDownload ? ' <a href="' + url + '" download>Скачать PDF</a>' : '');
     return;
   }
 
@@ -163,7 +194,7 @@ async function initViewer(root) {
     usePortrait: true,
     mobileScrollSupport: false,
     maxShadowOpacity: 0.7,
-    flippingTime: 800,
+    flippingTime: 550,       // ms of one page turn
     startPage,
   });
   flip.loadFromHTML(pages.map((p) => p.el));
@@ -411,6 +442,7 @@ async function initViewer(root) {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      closeDropdown();
       closeOverlay();
       return;
     }
@@ -456,6 +488,7 @@ async function initViewer(root) {
   let overlay = null;
 
   function openOverlay(headHtml) {
+    closeDropdown();
     closeOverlay();
     overlay = document.createElement('div');
     overlay.className = 'fb-overlay';
@@ -475,13 +508,136 @@ async function initViewer(root) {
     overlay = null;
   }
 
-  // ---------- all pages (thumbnails) ----------
+  // ---------- contents: outline (PDF bookmarks) and all pages ----------
+
+  // bookmarks flattened to [{ title, index, url, level }]; [] when the PDF has none
+  let outlinePromise = null;
+  function loadOutline() {
+    if (!outlinePromise) {
+      outlinePromise = (async () => {
+        const flat = [];
+        async function walk(items, level) {
+          for (const item of items) {
+            let index = null;
+            try {
+              const dest = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
+              if (Array.isArray(dest)) {
+                index = typeof dest[0] === 'number' ? dest[0] : await pdf.getPageIndex(dest[0]);
+              }
+            } catch (e) {
+              console.error('Outline item ' + item.title, e);
+            }
+            flat.push({ title: item.title, index, url: item.url, level });
+            if (item.items && item.items.length) await walk(item.items, level + 1);
+          }
+        }
+        try {
+          await walk((await pdf.getOutline()) || [], 0);
+        } catch (e) {
+          console.error('Outline', e);
+        }
+        return flat;
+      })();
+    }
+    return outlinePromise;
+  }
+
+  const contentsBtn = $('.fb-btn-thumbs');
+  // only the presence of bookmarks here; their pages are resolved on opening
+  pdf.getOutline().then((outline) => {
+    if (!outline || !outline.length) return;
+    contentsBtn.querySelector('i').className = 'bi bi-list-ul';
+    contentsBtn.title = 'Содержание';
+  });
+
+  // with bookmarks: a dropdown under the tools; without them: all pages
+  async function toggleContents() {
+    if (dropdown) {
+      closeDropdown();
+      return;
+    }
+    const outline = await loadOutline();
+    if (outline.length) openDropdown(outline);
+    else openThumbs();
+  }
+
+  function openThumbs() {
+    closeDropdown();
+    const ov = openOverlay('<h2>' + escapeHtml(title) + ' · ' + numPages + ' стр.</h2>');
+    fillThumbs(ov);
+  }
+
+  let dropdown = null;
+
+  function openDropdown(outline) {
+    closeOverlay();
+    dropdown = document.createElement('div');
+    dropdown.className = 'fb-dropdown';
+    dropdown.innerHTML =
+      '<div class="fb-dropdown-head"><span>Содержание</span>' +
+      '<button type="button" class="fb-dropdown-pages"><i class="bi bi-grid"></i> все страницы</button></div>';
+    dropdown.querySelector('.fb-dropdown-pages').addEventListener('click', openThumbs);
+    const tools = $('.fb-tools');
+    dropdown.style.top = tools.offsetTop + tools.offsetHeight + 8 + 'px';
+    root.appendChild(dropdown);
+    fillOutline(dropdown, outline);
+    contentsBtn.classList.add('is-active');
+    // a click anywhere else closes it; this very click is still bubbling, so wait
+    setTimeout(() => document.addEventListener('pointerdown', onOutsideDown), 0);
+  }
+
+  function closeDropdown() {
+    if (!dropdown) return;
+    dropdown.remove();
+    dropdown = null;
+    contentsBtn.classList.remove('is-active');
+    document.removeEventListener('pointerdown', onOutsideDown);
+  }
+
+  function onOutsideDown(e) {
+    if (!dropdown.contains(e.target) && !contentsBtn.contains(e.target)) closeDropdown();
+  }
+
+  function fillOutline(container, outline) {
+    const list = document.createElement('div');
+    list.className = 'fb-toc';
+    const current = flip.getCurrentPageIndex();
+    let currentItem = null;
+    for (const entry of outline) {
+      const item = document.createElement(entry.url ? 'a' : 'button');
+      item.className = 'fb-toc-item';
+      item.style.paddingLeft = 0.75 + entry.level * 1.1 + 'rem';
+      item.innerHTML =
+        '<span class="fb-toc-title"></span>' +
+        '<span class="fb-toc-page">' + (entry.index !== null ? entry.index + 1 : '') + '</span>';
+      item.querySelector('.fb-toc-title').textContent = entry.title;
+      if (entry.url) {
+        item.href = entry.url;
+        item.target = '_blank';
+        item.rel = 'noopener';
+      } else {
+        item.type = 'button';
+        item.disabled = entry.index === null;
+        item.addEventListener('click', () => {
+          closeDropdown();
+          goTo(entry.index);
+        });
+      }
+      // the last section that starts on or before the current page
+      if (entry.index !== null && entry.index <= current) currentItem = item;
+      list.appendChild(item);
+    }
+    container.appendChild(list);
+    if (currentItem) {
+      currentItem.classList.add('is-current');
+      list.scrollTop = currentItem.offsetTop - list.clientHeight / 2;
+    }
+  }
 
   // thumbnails are kept as small JPEG blobs, so reopening is instant and cheap
   const thumbUrls = new Map();
 
-  function openThumbs() {
-    const ov = openOverlay('<h2>' + escapeHtml(title) + ' · ' + numPages + ' стр.</h2>');
+  function fillThumbs(ov) {
     const grid = document.createElement('div');
     grid.className = 'fb-thumbs-grid';
     ov.appendChild(grid);
@@ -548,7 +704,7 @@ async function initViewer(root) {
     };
   }
 
-  $('.fb-btn-thumbs').addEventListener('click', openThumbs);
+  contentsBtn.addEventListener('click', toggleContents);
 
   // ---------- zoom ----------
 
