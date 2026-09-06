@@ -26,9 +26,9 @@ canvas.book-cover.is-ready {
   background: #e4e4e4;
 }
 .fb-viewer {
-  --fb-pad-top: 1.5rem;
-  --fb-pad-side: 5.5rem;
-  --fb-pad-bottom: 4.5rem;
+  --fb-pad-top: 1rem;
+  --fb-pad-side: 4.5rem;
+  --fb-pad-bottom: 3.25rem;
   position: relative;
   height: 100vh;
   height: 100dvh;
@@ -421,7 +421,7 @@ canvas.book-cover.is-ready {
   .fb-viewer {
     --fb-pad-top: 4rem;
     --fb-pad-side: 0.5rem;
-    --fb-pad-bottom: 4rem;
+    --fb-pad-bottom: 3.5rem;
   }
   .fb-title-card,
   .fb-arrow,

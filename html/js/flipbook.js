@@ -76,57 +76,91 @@ async function initCovers() {
 
 // ==================== Page flip sound ====================
 
-// Paper rustle generated on the fly (no audio file to download): grainy pink
-// noise whose band follows the moving sheet, and a soft flap when it lands.
+// A recorded sound is used when the page names one (data-flip-sound on the
+// viewer); otherwise a soft paper rustle is generated on the fly: smoothed
+// noise whose band follows the moving sheet, and a muffled flap at the end.
 const SOUND_DURATION = 0.42;     // s, a bit shorter than flippingTime
 let audioCtx = null;
 let rustleBuffer = null;
+let sampleBuffer = null;
+
+function getAudioContext() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+async function loadFlipSample(url) {
+  try {
+    const data = await (await fetch(url)).arrayBuffer();
+    sampleBuffer = await getAudioContext().decodeAudioData(data);
+  } catch (e) {
+    console.error('Flip sound ' + url, e); // the generated rustle stays in use
+  }
+}
 
 function makeRustleBuffer(ctx) {
   const length = Math.floor(ctx.sampleRate * SOUND_DURATION);
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
-  let pink = 0;
+  let soft = 0;
   let grain = 1;
-  const grainStep = Math.floor(ctx.sampleRate / 90);   // ~90 grains per second
+  let grainTarget = 1;
+  const grainStep = Math.floor(ctx.sampleRate / 60);   // ~60 grains per second
   for (let i = 0; i < length; i++) {
     const t = i / length;
-    pink = 0.92 * pink + 0.08 * (Math.random() * 2 - 1); // soften the hiss
-    if (i % grainStep === 0) grain = 0.35 + 0.65 * Math.random();
-    // fast rise, long fade, like a sheet sliding over the next one
-    const envelope = Math.min(1, t / 0.12) * Math.pow(1 - t, 1.6);
-    data[i] = pink * 6 * grain * envelope;
+    soft = 0.85 * soft + 0.15 * (Math.random() * 2 - 1);
+    if (i % grainStep === 0) grainTarget = 0.65 + 0.35 * Math.random();
+    grain += (grainTarget - grain) * 0.002;              // grains glide, no clicks
+    // smooth rise, long fade, like a sheet sliding over the next one
+    const rise = Math.sin(Math.min(1, t / 0.25) * Math.PI / 2);
+    data[i] = soft * 3.5 * grain * rise * Math.pow(1 - t, 1.8);
   }
-  // the flap: a short low thump near the end
-  const flapStart = Math.floor(length * 0.78);
+  // the flap: a muffled low puff near the end
+  const flapStart = Math.floor(length * 0.75);
+  let low = 0;
   for (let i = flapStart; i < length; i++) {
     const k = (i - flapStart) / (length - flapStart);
-    data[i] += (Math.random() * 2 - 1) * 0.5 * Math.exp(-k * 9) * (k < 0.02 ? k / 0.02 : 1);
+    low = 0.97 * low + 0.03 * (Math.random() * 2 - 1);
+    data[i] += low * 2.2 * Math.exp(-k * 7) * Math.min(1, k / 0.06);
   }
   return buffer;
 }
 
 function playFlipSound() {
   try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (!rustleBuffer) rustleBuffer = makeRustleBuffer(audioCtx);
-    const now = audioCtx.currentTime;
+    const ctx = getAudioContext();
+    // created before any click (to decode the sample), the context starts suspended
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
 
-    const source = audioCtx.createBufferSource();
+    if (sampleBuffer) {
+      source.buffer = sampleBuffer;
+      source.playbackRate.value = 0.96 + Math.random() * 0.08; // no two flips alike
+      gain.gain.value = 0.55;     // volume of the recorded sound, 1 = as recorded
+      source.connect(gain).connect(ctx.destination);
+      source.start(now);
+      return;
+    }
+
+    if (!rustleBuffer) rustleBuffer = makeRustleBuffer(ctx);
     source.buffer = rustleBuffer;
-    source.playbackRate.value = 0.92 + Math.random() * 0.16; // no two flips alike
+    source.playbackRate.value = 0.94 + Math.random() * 0.12;
 
-    const band = audioCtx.createBiquadFilter();
+    const band = ctx.createBiquadFilter();
     band.type = 'bandpass';
-    band.Q.value = 0.7;
-    band.frequency.setValueAtTime(900, now);
-    band.frequency.exponentialRampToValueAtTime(3200, now + SOUND_DURATION * 0.35);
-    band.frequency.exponentialRampToValueAtTime(1400, now + SOUND_DURATION);
+    band.Q.value = 0.5;
+    band.frequency.setValueAtTime(700, now);
+    band.frequency.exponentialRampToValueAtTime(2400, now + SOUND_DURATION * 0.35);
+    band.frequency.exponentialRampToValueAtTime(1000, now + SOUND_DURATION);
 
-    const gain = audioCtx.createGain();
-    gain.gain.value = 0.5;
+    const lowpass = ctx.createBiquadFilter(); // takes the harsh edge off
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 4500;
 
-    source.connect(band).connect(gain).connect(audioCtx.destination);
+    gain.gain.value = 0.3;
+    source.connect(band).connect(lowpass).connect(gain).connect(ctx.destination);
     source.start(now);
   } catch (e) {
     // no Web Audio – silently without sound
@@ -476,12 +510,22 @@ async function initViewer(root) {
     soundBtn.classList.toggle('is-off', !soundOn);
     soundBtn.title = soundOn ? 'Выключить звук листания' : 'Включить звук листания';
   }
+  // the recorded sound is downloaded only for readers who have sound on
+  let sampleRequested = false;
+  function ensureSample() {
+    if (soundOn && !sampleRequested && root.dataset.flipSound) {
+      sampleRequested = true;
+      loadFlipSample(root.dataset.flipSound);
+    }
+  }
   soundBtn.addEventListener('click', () => {
     soundOn = !soundOn;
     localStorage.setItem(SOUND_KEY, soundOn ? 'on' : 'off');
     showSoundState();
+    ensureSample();
   });
   showSoundState();
+  ensureSample();
 
   // ---------- overlays ----------
 

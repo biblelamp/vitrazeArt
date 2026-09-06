@@ -8,6 +8,7 @@
 //                        no-download – the viewer shows no "download PDF" button
 // data/books/<slug>.pdf  – the book itself
 // images/books/<slug>.jpg – cover (optional; without it the first page of the PDF is drawn)
+// sounds/page-flip.mp3   – page turn sound (optional; without it a rustle is generated)
 
 require_once __DIR__ . '/functions.php';
 
@@ -34,6 +35,7 @@ if ($slug !== '') {
 $book_pdf = $book ? "/data/books/{$slug}.pdf" : null;
 $book_options = $book ? preg_split('/\s+/', $book[4] ?? '', -1, PREG_SPLIT_NO_EMPTY) : [];
 $can_download = !in_array('no-download', $book_options, true);
+$flip_sound = file_exists(__DIR__ . '/sounds/page-flip.mp3') ? '/sounds/page-flip.mp3' : '';
 $not_found = $slug !== '' && !$book;
 if ($not_found) {
     http_response_code(404);
@@ -79,7 +81,7 @@ if ($book) {
 <body class="fb-body">
 
   <!-- Viewer: the whole screen, without the site header and footer -->
-  <section class="fb-viewer" data-pdf="<?= htmlspecialchars($book_pdf) ?>">
+  <section class="fb-viewer" data-pdf="<?= htmlspecialchars($book_pdf) ?>"<?= $flip_sound ? ' data-flip-sound="' . $flip_sound . '"' : '' ?>>
     <div class="fb-title-card">
       <h1><?= htmlspecialchars($book[1] ?? '') ?></h1>
     </div>
