@@ -52,11 +52,15 @@ $description = 'Альманахи и книги сообщества Пражс
 $og_image = '/images/logo.jpg';
 $og_url = 'https://vitrazeart.cz/books/';
 if ($book) {
-    $title = htmlspecialchars($book[1] ?? '') . ' – ' . $title;
+    $title = htmlspecialchars($book[1] ?? '') . ' – Пражские витражи';
     $description = htmlspecialchars($book[2] ?? '');
     $og_image = bookCover($slug) ?? $og_image;
     $og_url .= $slug;
 }
+// messengers (Telegram etc.) need an absolute URL; with the size known
+// and summary_large_image they show the cover as a large picture
+$og_size = @getimagesize(__DIR__ . $og_image) ?: [0, 0];
+$og_image = 'https://vitrazeart.cz' . $og_image;
 ?>
 <!DOCTYPE html>
 <html lang="ru">
@@ -69,6 +73,11 @@ if ($book) {
   <meta property="og:title" content="<?= $title ?>">
   <meta property="og:description" content="<?= $description ?>">
   <meta property="og:image" content="<?= htmlspecialchars($og_image) ?>">
+<?php if ($og_size[0]): ?>
+  <meta property="og:image:width" content="<?= $og_size[0] ?>">
+  <meta property="og:image:height" content="<?= $og_size[1] ?>">
+<?php endif; ?>
+  <meta name="twitter:card" content="<?= $book ? 'summary_large_image' : 'summary' ?>">
   <meta property="og:url" content="<?= htmlspecialchars($og_url) ?>">
   <meta property="og:type" content="<?= $book ? 'book' : 'website' ?>">
   <link href="/css/bootstrap.min.css" rel="stylesheet">
