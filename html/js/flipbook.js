@@ -554,13 +554,14 @@ async function initViewer(root) {
 
   // ---------- contents: outline (PDF bookmarks) and all pages ----------
 
-  // bookmarks flattened to [{ title, index, url, level }]; [] when the PDF has none
+  // bookmarks flattened to [{ title, index, url, level, parent, children }]
+  // (parent and children are positions in this list); [] when the PDF has none
   let outlinePromise = null;
   function loadOutline() {
     if (!outlinePromise) {
       outlinePromise = (async () => {
         const flat = [];
-        async function walk(items, level) {
+        async function walk(items, level, parent) {
           for (const item of items) {
             let index = null;
             try {
@@ -571,12 +572,14 @@ async function initViewer(root) {
             } catch (e) {
               console.error('Outline item ' + item.title, e);
             }
-            flat.push({ title: item.title, index, url: item.url, level });
-            if (item.items && item.items.length) await walk(item.items, level + 1);
+            const id = flat.length;
+            flat.push({ title: item.title, index, url: item.url, level, parent, children: [] });
+            if (parent >= 0) flat[parent].children.push(id);
+            if (item.items && item.items.length) await walk(item.items, level + 1, id);
           }
         }
         try {
-          await walk((await pdf.getOutline()) || [], 0);
+          await walk((await pdf.getOutline()) || [], 0, -1);
         } catch (e) {
           console.error('Outline', e);
         }
@@ -642,35 +645,88 @@ async function initViewer(root) {
     if (!dropdown.contains(e.target) && !contentsBtn.contains(e.target)) closeDropdown();
   }
 
+  // opened sections, kept between openings of the dropdown
+  const expanded = new Set();
+
+  // a tree: sections with subsections get an arrow that opens them
   function fillOutline(container, outline) {
     const list = document.createElement('div');
     list.className = 'fb-toc';
     const current = flip.getCurrentPageIndex();
-    let currentItem = null;
-    for (const entry of outline) {
-      const item = document.createElement(entry.url ? 'a' : 'button');
-      item.className = 'fb-toc-item';
-      item.style.paddingLeft = 0.75 + entry.level * 1.1 + 'rem';
-      item.innerHTML =
-        '<span class="fb-toc-title"></span>' +
-        '<span class="fb-toc-page">' + (entry.index !== null ? entry.index + 1 : '') + '</span>';
-      item.querySelector('.fb-toc-title').textContent = entry.title;
-      if (entry.url) {
-        item.href = entry.url;
-        item.target = '_blank';
-        item.rel = 'noopener';
-      } else {
-        item.type = 'button';
-        item.disabled = entry.index === null;
-        item.addEventListener('click', () => {
-          closeDropdown();
-          goTo(entry.index);
-        });
-      }
-      // the last section that starts on or before the current page
-      if (entry.index !== null && entry.index <= current) currentItem = item;
-      list.appendChild(item);
+
+    // the last section that starts on or before the current page; its parents are opened
+    let currentId = -1;
+    outline.forEach((entry, id) => {
+      if (entry.index !== null && entry.index <= current) currentId = id;
+    });
+    for (let id = currentId >= 0 ? outline[currentId].parent : -1; id >= 0; id = outline[id].parent) {
+      expanded.add(id);
     }
+
+    let currentItem = null;
+    function render(ids, parentEl) {
+      for (const id of ids) {
+        const entry = outline[id];
+        const hasChildren = entry.children.length > 0;
+        const row = document.createElement('div');
+        row.className = 'fb-toc-row';
+        row.style.paddingLeft = entry.level * 1.1 + 'rem';
+
+        const toggle = document.createElement(hasChildren ? 'button' : 'span');
+        toggle.className = 'fb-toc-toggle';
+        row.appendChild(toggle);
+
+        const item = document.createElement(entry.url ? 'a' : 'button');
+        item.className = 'fb-toc-item';
+        item.innerHTML =
+          '<span class="fb-toc-title"></span>' +
+          '<span class="fb-toc-page">' + (entry.index !== null ? entry.index + 1 : '') + '</span>';
+        item.querySelector('.fb-toc-title').textContent = entry.title;
+        row.appendChild(item);
+        parentEl.appendChild(row);
+
+        let setOpen = null;
+        if (hasChildren) {
+          const sub = document.createElement('div');
+          sub.className = 'fb-toc-children';
+          render(entry.children, sub);
+          parentEl.appendChild(sub);
+          setOpen = (open) => {
+            if (open) expanded.add(id);
+            else expanded.delete(id);
+            row.classList.toggle('is-open', open);
+            sub.hidden = !open;
+          };
+          setOpen(expanded.has(id));
+          toggle.type = 'button';
+          toggle.title = 'Раскрыть';
+          toggle.innerHTML = '<i class="bi bi-chevron-right"></i>';
+          toggle.addEventListener('click', () => setOpen(!expanded.has(id)));
+        }
+
+        if (entry.url) {
+          item.href = entry.url;
+          item.target = '_blank';
+          item.rel = 'noopener';
+        } else {
+          item.type = 'button';
+          if (entry.index !== null) {
+            item.addEventListener('click', () => {
+              closeDropdown();
+              goTo(entry.index);
+            });
+          } else if (setOpen) {
+            // a heading without its own page only opens its subsections
+            item.addEventListener('click', () => setOpen(!expanded.has(id)));
+          } else {
+            item.disabled = true;
+          }
+        }
+        if (id === currentId) currentItem = item;
+      }
+    }
+    render(outline.map((entry, id) => id).filter((id) => outline[id].parent < 0), list);
+
     container.appendChild(list);
     if (currentItem) {
       currentItem.classList.add('is-current');
