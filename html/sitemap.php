@@ -58,6 +58,13 @@ foreach ($iterator as $file) {
 }
 $gallery_pages = count($urls) - $static_pages - $event_pages - $report_pages - $author_pages;
 
+// add books pages
+$urls[] = '/books/';
+foreach (readBlocks('data/books.txt') as $item) {
+    $urls[] = '/books/' . urlencode($item[3] ?? '');
+}
+$book_pages = count($urls) - $static_pages - $event_pages - $report_pages - $author_pages - $gallery_pages;
+
 // TODO add galleries items
 
 // XML header
@@ -70,6 +77,7 @@ echo '<?xml version="1.0" encoding="UTF-8"?>';
     <!-- <?= $report_pages ?> report pages -->
     <!-- <?= $author_pages ?> author pages -->
     <!-- <?= $gallery_pages ?> gallery pages -->
+    <!-- <?= $book_pages ?> book pages -->
 <?php foreach ($urls as $url): ?>
     <url>
         <loc><?= htmlspecialchars($baseUrl . $url) ?></loc>

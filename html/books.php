@@ -1,5 +1,5 @@
 <?php
-// books.php version 0.2 by 6-Sep-26
+// books.php version 0.3 by 20-Sep-26
 // /books          – list of books
 // /books/<slug>   – book viewer with page flipping (js/flipbook.js)
 //
@@ -7,7 +7,8 @@
 //                      line of options separated by spaces:
 //                        no-download – the viewer shows no "download PDF" button
 // data/books/<slug>.pdf  – the book itself
-// images/books/<slug>.jpg – cover (optional; without it the first page of the PDF is drawn)
+// images/books/<slug>.jpg – cover (optional; without it <slug>.auto.jpg is made
+//                           from the first page of the PDF, see makeCover())
 // sounds/page-flip.mp3   – page turn sound (optional; without it a rustle is generated)
 
 require_once __DIR__ . '/functions.php';
@@ -41,9 +42,78 @@ if ($not_found) {
     http_response_code(404);
 }
 
+// cover: images/books/<slug>.jpg if it was put there by hand, otherwise
+// images/books/<slug>.auto.jpg made from the first page of the PDF (once, and
+// again when the PDF is replaced); null when it cannot be made
 function bookCover(string $slug): ?string {
     $cover = "/images/books/{$slug}.jpg";
-    return file_exists(__DIR__ . $cover) ? $cover : null;
+    if (file_exists(__DIR__ . $cover)) {
+        return $cover;
+    }
+    $auto = "/images/books/{$slug}.auto.jpg";
+    $pdf = __DIR__ . "/data/books/{$slug}.pdf";
+    if (file_exists(__DIR__ . $auto) && filemtime(__DIR__ . $auto) >= filemtime($pdf)) {
+        return $auto;
+    }
+    return makeCover($pdf, __DIR__ . $auto) ? $auto : null;
+}
+
+// renders page 1 of the PDF to a JPEG of at most 1200 px: Imagick, as in
+// getThumbnail() (needs Ghostscript and PDF allowed in ImageMagick's policy.xml),
+// or, failing that, pdftoppm (package poppler-utils)
+function makeCover(string $pdf, string $jpg): bool {
+    $dir = dirname($jpg);
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+        error_log("books.php: cannot create folder $dir: " . (error_get_last()['message'] ?? ''));
+        return false;
+    }
+    if (!is_writable($dir)) {
+        error_log("books.php: folder $dir is not writable");
+        return false;
+    }
+    $tmp = $jpg . '.' . getmypid() . '.tmp';
+    $ok = false;
+
+    if (class_exists('Imagick')) {
+        try {
+            $im = new Imagick();
+            $im->setResolution(150, 150);
+            $im->readImage($pdf . '[0]');
+            $im->setImageBackgroundColor('white');
+            $im = $im->mergeImageLayers(Imagick::LAYERMETHOD_FLATTEN);
+            $im->thumbnailImage(1200, 1200, true);
+            $im->setImageFormat('jpeg');
+            $im->setImageCompressionQuality(85);
+            // the prefix sets the format: the .tmp extension would not
+            $ok = $im->writeImage('jpeg:' . $tmp);
+            $im->destroy();
+        } catch (Throwable $e) {
+            error_log("books.php: Imagick cover for $pdf: " . $e->getMessage());
+        }
+    }
+    $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+    if (!$ok && function_exists('exec') && !in_array('exec', $disabled, true)) {
+        exec('command -v pdftoppm', $out, $code);
+        if ($code === 0) {
+            // pdftoppm adds .jpg to the given name itself
+            exec('pdftoppm -f 1 -l 1 -singlefile -jpeg -jpegopt quality=85 -scale-to 1200 '
+                . escapeshellarg($pdf) . ' ' . escapeshellarg($tmp) . ' 2>&1', $out, $code);
+            $ok = $code === 0 && rename($tmp . '.jpg', $tmp);
+            if (!$ok) {
+                error_log("books.php: pdftoppm cover for $pdf: " . implode(' ', $out));
+            }
+        }
+    }
+    // rename: a half-written file is never served
+    if ($ok && @rename($tmp, $jpg)) {
+        return true;
+    }
+    if ($ok) {
+        error_log("books.php: cannot rename $tmp to $jpg");
+    }
+    @unlink($tmp);
+    @unlink($tmp . '.jpg');
+    return false;
 }
 
 // title & description
