@@ -94,7 +94,7 @@ if ($event_item) {
   <!-- Open Graph meta tags -->
   <meta property="og:title" content="<?= $title ?>">
   <meta property="og:description" content="<?= $description ?>">
-  <meta property="og:image" content="/images/logo.jpg">
+  <meta property="og:image" content="/images/logo.png">
   <meta property="og:url" content="https://vitrazeart.cz/">
   <meta property="og:type" content="website">
   <link href="/css/bootstrap.min.css" rel="stylesheet"><!-- v5.3.8 -->
