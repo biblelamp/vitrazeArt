@@ -107,7 +107,11 @@ $number_authors = 10;
           </div>
         </div>
 <?php else: ?>
-        <div class="border-bottom py-3">
+        <div class="border-bottom py-3 d-flex gap-3 align-items-start">
+          <a href="<?= $href ?>" class="flex-shrink-0">
+            <img src="<?= htmlspecialchars($image) ?>" style="height:6.0em;width:auto;max-width:none;border-radius:8px" loading="lazy" decoding="async" alt="<?= htmlspecialchars($title) ?>">
+          </a>
+          <div class="flex-grow-1">
           <div class="text-muted small mb-1">
              <i class="bi bi-calendar-event"></i> <?= formatDateRu($date_time[0]) ?> · <?= htmlspecialchars($date_time[1]) ?> <i class="bi bi-geo-alt"></i> <?= htmlspecialchars($place[0]) ?>
           </div>
@@ -115,6 +119,7 @@ $number_authors = 10;
             <?php if ($is_new): ?><span class="badge bg-danger me-2 align-middle" style="font-size:.65em">новое</span><?php endif; ?><?= htmlspecialchars($title) ?>
           </h5>
           <p class="text-muted mb-2"><?= htmlspecialchars($description) ?>… <a href="<?= $href ?>">подробнее <i class="bi bi-arrow-right"></i></a></p>
+          </div>
         </div>
 <?php endif; ?>
 <?php endforeach; ?>
