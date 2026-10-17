@@ -1,5 +1,5 @@
 <?php
-// sitemap.php version 0.5 by 7-Apr-26
+// sitemap.php version 0.6 by 17-Oct-26
 
 header('Content-Type: application/xml; charset=utf-8');
 
@@ -17,7 +17,8 @@ $urls = [
     '/events/',
     '/reports/',
     '/authors/',
-    '/gallery/'
+    '/gallery/',
+    '/books/'
 ];
 $static_pages = count($urls);
 
